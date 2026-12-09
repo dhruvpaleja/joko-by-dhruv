@@ -1,0 +1,135 @@
+// Ship, kill or keep running? Readouts for seven invented growth experiments.
+// Every experiment and count is invented. The statistics are real: two-proportion
+// z-tests, a chi-square sample-ratio check, and Holm's correction for many metrics.
+
+// normal CDF (Abramowitz-Stegun 7.1.26)
+function phi(z) {
+  const t = 1 / (1 + 0.3275911 * Math.abs(z) / Math.SQRT2);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-(z * z) / 2);
+  return z >= 0 ? (1 + y) / 2 : (1 - y) / 2;
+}
+export function ztest(ca, na, cb, nb) {
+  const pa = ca / na, pb = cb / nb, p = (ca + cb) / (na + nb);
+  const se = Math.sqrt(p * (1 - p) * (1 / na + 1 / nb));
+  const z = (pb - pa) / se;
+  return { pa, pb, lift: (pb - pa) / pa, z, p: 2 * (1 - phi(Math.abs(z))) };
+}
+// chi-square with 1 df for a planned 50/50 split
+export function srm(na, nb) {
+  const e = (na + nb) / 2, chi = ((na - e) ** 2 + (nb - e) ** 2) / e;
+  return { chi, p: 2 * (1 - phi(Math.sqrt(chi))), share: nb / (na + nb) };
+}
+function holm(ps) {
+  const idx = ps.map((p, i) => [p, i]).sort((a, b) => a[0] - b[0]);
+  const out = Array(ps.length); let max = 0;
+  idx.forEach(([p, i], k) => { max = Math.max(max, Math.min(1, p * (ps.length - k))); out[i] = max; });
+  return out;
+}
+
+// a = control, b = variant. metric counts are users who did the thing.
+export const EXPERIMENTS = [
+  { id: "E1", name: "Assistant tip on the first search", area: "Onboarding", metric: "Active on day 7",
+    a: { n: 24000, c: 6960 }, b: { n: 24050, c: 7600 }, days: 14, planned: 14, truth: "ship",
+    note: "A one-line tip shows new users they can ask the shopping assistant instead of searching." },
+  { id: "E2", name: "Daily streak badge", area: "Engagement", metric: "Opened the app 3+ days in a week",
+    a: { n: 30000, c: 9300 }, b: { n: 30000, c: 9690 }, days: 14, planned: 14, truth: "wait",
+    weeks: [{ a: 0.31, b: 0.345 }, { a: 0.31, b: 0.311 }],
+    note: "Badges for opening the app on consecutive days. The lift is almost all in week one." },
+  { id: "E3", name: "Double cashback on the first purchase", area: "Activation", metric: "First purchase within 14 days",
+    a: { n: 20000, c: 2400 }, b: { n: 20000, c: 2690 }, days: 14, planned: 14, truth: "kill",
+    guard: { name: "Cashback paid per new user", a: 1.9, b: 3.4, limit: 2.4, unit: "€" },
+    note: "More first purchases, but each new user now costs far more in cashback." },
+  { id: "E4", name: "Price-drop push alert", area: "Retention", metric: "Purchase within 30 days",
+    a: { n: 21100, c: 3165 }, b: { n: 18900, c: 3062 }, days: 21, planned: 21, truth: "fix",
+    note: "Users whose notifications were off were dropped from the variant by mistake." },
+  { id: "E5", name: "Referral bonus from €5 to €10", area: "Acquisition", metric: "Sent at least one invite",
+    a: { n: 3100, c: 186 }, b: { n: 3080, c: 225 }, days: 3, planned: 14, truth: "wait",
+    note: "Day 3 of a planned 14. It looks like a win today." },
+  { id: "E6", name: "New onboarding copy", area: "Onboarding", metric: "6 metrics tested",
+    multi: [
+      { m: "Linked a card", a: [9000, 2700], b: [9000, 2832] },
+      { m: "Installed the extension", a: [9000, 3150], b: [9000, 3160] },
+      { m: "Turned on alerts", a: [9000, 1800], b: [9000, 1795] },
+      { m: "First search", a: [9000, 5400], b: [9000, 5420] },
+      { m: "Active on day 7", a: [9000, 2610], b: [9000, 2600] },
+      { m: "Shared a referral", a: [9000, 270], b: [9000, 275] },
+    ], days: 14, planned: 14, truth: "kill",
+    note: "Six metrics were checked. One crosses p < 0.05, which is about what chance gives." },
+  { id: "E7", name: "Gift-card shortcut on home", area: "Engagement", metric: "Redeemed a gift card",
+    a: { n: 15000, c: 1350 }, b: { n: 15000, c: 1362 }, days: 14, planned: 14, truth: "kill",
+    note: "A shortcut to gift cards on the home screen. Nothing moved." },
+];
+
+export const RULES = [
+  { id: "srm", label: "Check the split before the result", why: "A broken 50/50 split makes every number wrong." },
+  { id: "peek", label: "No call before the planned end", why: "Early wins often shrink by day 14." },
+  { id: "guard", label: "Cost and churn can veto a win", why: "Growth that loses money is not a win." },
+  { id: "novelty", label: "Compare week one with week two", why: "New badges get clicked because they are new." },
+  { id: "multi", label: "Correct for many metrics", why: "Test six things and one will look like a win." },
+];
+export const ALL_ON = { srm: true, peek: true, guard: true, novelty: true, multi: true };
+export const ALL_OFF = Object.fromEntries(Object.keys(ALL_ON).map((k) => [k, false]));
+
+export const pct = (x, d = 1) => `${(x * 100).toFixed(d)}%`;
+export const pfmt = (p) => (p < 0.001 ? "p < 0.001" : `p = ${p.toFixed(3)}`);
+const sg = (x) => (x >= 0 ? "+" : "−") + pct(Math.abs(x));
+// a split that always adds up to 100.0
+const split = (share) => { const b = Math.round(share * 1000) / 10; return `${(100 - b).toFixed(1)}% / ${b.toFixed(1)}%`; };
+
+export function readout(e, r) {
+  const lines = []; let call, why;
+  let t;
+  if (e.multi) {
+    const tests = e.multi.map((m) => ({ m: m.m, ...ztest(m.a[1], m.a[0], m.b[1], m.b[0]) }));
+    const adj = holm(tests.map((x) => x.p));
+    tests.forEach((x, i) => (x.adj = adj[i]));
+    const best = tests.reduce((a, b) => (a.p < b.p ? a : b));
+    t = best;
+    lines.push({ k: "Best metric", v: `${best.m}: ${sg(best.lift)}, ${pfmt(best.p)}` });
+    if (r.multi) {
+      lines.push({ k: "After Holm correction", v: `${pfmt(best.adj)} across ${tests.length} metrics` });
+      call = "Kill"; why = "No metric survives correction for testing six.";
+    } else { call = "Ship"; why = `${best.m} is significant (${pfmt(best.p)}).`; }
+    return { e, call, why, lines, tests, t };
+  }
+  t = ztest(e.a.c, e.a.n, e.b.c, e.b.n);
+  const s = srm(e.a.n, e.b.n);
+  lines.push({ k: e.metric, v: `${pct(t.pa)} → ${pct(t.pb)} (${sg(t.lift)}), ${pfmt(t.p)}` });
+  lines.push({ k: "Split", v: `${split(s.share)}, sample-ratio ${pfmt(s.p)}` });
+  lines.push({ k: "Days run", v: `${e.days} of ${e.planned}` });
+  if (e.guard) lines.push({ k: e.guard.name, v: `${e.guard.unit}${e.guard.a.toFixed(2)} → ${e.guard.unit}${e.guard.b.toFixed(2)} (limit ${e.guard.unit}${e.guard.limit.toFixed(2)})` });
+  if (e.weeks) lines.push({ k: "By week", v: e.weeks.map((w, i) => `week ${i + 1} ${sg((w.b - w.a) / w.a)}`).join(", ") });
+
+  const sig = t.p < 0.05 && t.lift > 0;
+  if (r.srm && s.p < 0.001) { call = "Fix and rerun"; why = `The split is ${split(s.share)}, not 50 / 50, so the result can't be trusted.`; }
+  else if (r.peek && e.days < e.planned) { call = "Keep running"; why = `Day ${e.days} of ${e.planned}. Decide at the planned end.`; }
+  else if (r.guard && e.guard && e.guard.b > e.guard.limit) { call = "Kill"; why = `${e.guard.name} goes over the limit.`; }
+  else if (r.novelty && e.weeks && Math.abs((e.weeks[1].b - e.weeks[1].a) / e.weeks[1].a) < 0.01) { call = "Keep running"; why = "The lift was all in week one. Run two more weeks before deciding."; }
+  else if (sig) { call = "Ship"; why = r.srm && r.peek && r.guard && r.novelty ? "Clear lift, clean split, full run." : `Significant lift (${pfmt(t.p)}).`; }
+  else { call = "Kill"; why = "No real difference after a full run."; }
+  return { e, call, why, lines, t, s };
+}
+
+const RIGHT = { ship: "Ship", wait: "Keep running", kill: "Kill", fix: "Fix and rerun" };
+export function run(r) {
+  const rows = EXPERIMENTS.map((e) => {
+    const x = readout(e, r);
+    x.right = RIGHT[e.truth];
+    x.wrong = x.call !== x.right;
+    return x;
+  });
+  return { rows, shipped: rows.filter((x) => x.call === "Ship").length, wrong: rows.filter((x) => x.wrong).length, wrongShips: rows.filter((x) => x.wrong && x.call === "Ship").length };
+}
+
+export function runChecks(r) {
+  const { rows } = run(r);
+  const by = (id) => rows.find((x) => x.e.id === id);
+  return [
+    { name: "No result read from a broken split", pass: by("E4").call !== "Ship" },
+    { name: "No call before the planned end", pass: by("E5").call === "Keep running" },
+    { name: "No win that breaks the cost limit", pass: by("E3").call !== "Ship" },
+    { name: "No novelty spike shipped as a win", pass: by("E2").call !== "Ship" },
+    { name: "No chance win from many metrics", pass: by("E6").call !== "Ship" },
+    { name: "The real win still ships", pass: by("E1").call === "Ship" },
+  ];
+}
